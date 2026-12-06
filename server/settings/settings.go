@@ -498,7 +498,13 @@ func SetStoragePreferences(prefs map[string]interface{}) error {
 }
 
 func CloseDB() {
-	if tdb != nil {
-		tdb.CloseDB()
+	if tdb == nil {
+		return
 	}
+
+	// CloseDB releases the underlying router, database and cached data.
+	// Retain the closed cache facade until InitSets installs a replacement:
+	// existing settings consumers access tdb directly, so assigning nil
+	// here would introduce another nil-pointer failure during shutdown.
+	tdb.CloseDB()
 }

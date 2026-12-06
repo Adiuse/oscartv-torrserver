@@ -3,6 +3,7 @@ package settings
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"server/log"
@@ -15,12 +16,21 @@ type TDB struct {
 	db   *bolt.DB
 }
 
-var globalBboltDB TorrServerDB
+var (
+	globalBboltDB TorrServerDB
+	bboltDBMutex  sync.RWMutex
+)
 
 func NewTDB() TorrServerDB {
-	if globalBboltDB != nil {
-		return globalBboltDB // Return existing instance
+	bboltDBMutex.Lock()
+	defer bboltDBMutex.Unlock()
+
+	if current, ok := globalBboltDB.(*TDB); ok && current != nil && current.db != nil {
+		return current
 	}
+
+	globalBboltDB = nil
+
 	db, err := bolt.Open(filepath.Join(Path, "config.db"), 0o666, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		log.TLogln(err)
@@ -35,13 +45,31 @@ func NewTDB() TorrServerDB {
 }
 
 func (v *TDB) CloseDB() {
+	bboltDBMutex.Lock()
+	defer bboltDBMutex.Unlock()
+
 	if v.db != nil {
-		v.db.Close()
+		if err := v.db.Close(); err != nil {
+			log.TLogln("Error closing BBolt DB:", err)
+		}
 		v.db = nil
+	}
+
+	// A stale instance must never invalidate a newer database instance.
+	if globalBboltDB == v {
+		globalBboltDB = nil
 	}
 }
 
 func (v *TDB) Get(xpath, name string) []byte {
+	bboltDBMutex.RLock()
+	defer bboltDBMutex.RUnlock()
+
+	if v.db == nil {
+		log.TLogln("Cannot read from closed BBolt DB:", xpath+"/"+name)
+		return nil
+	}
+
 	spath := strings.Split(xpath, "/")
 	if len(spath) == 0 {
 		return nil
@@ -79,6 +107,14 @@ func (v *TDB) Get(xpath, name string) []byte {
 }
 
 func (v *TDB) Set(xpath, name string, value []byte) {
+	bboltDBMutex.RLock()
+	defer bboltDBMutex.RUnlock()
+
+	if v.db == nil {
+		log.TLogln("Cannot write to closed BBolt DB:", xpath+"/"+name)
+		return
+	}
+
 	spath := strings.Split(xpath, "/")
 	if len(spath) == 0 {
 		return
@@ -108,6 +144,14 @@ func (v *TDB) Set(xpath, name string, value []byte) {
 }
 
 func (v *TDB) List(xpath string) []string {
+	bboltDBMutex.RLock()
+	defer bboltDBMutex.RUnlock()
+
+	if v.db == nil {
+		log.TLogln("Cannot list entries in closed BBolt DB:", xpath)
+		return nil
+	}
+
 	spath := strings.Split(xpath, "/")
 	if len(spath) == 0 {
 		return nil
@@ -146,6 +190,14 @@ func (v *TDB) List(xpath string) []string {
 }
 
 func (v *TDB) Rem(xpath, name string) {
+	bboltDBMutex.RLock()
+	defer bboltDBMutex.RUnlock()
+
+	if v.db == nil {
+		log.TLogln("Cannot remove entry from closed BBolt DB:", xpath+"/"+name)
+		return
+	}
+
 	spath := strings.Split(xpath, "/")
 	if len(spath) == 0 {
 		return
@@ -174,6 +226,14 @@ func (v *TDB) Rem(xpath, name string) {
 }
 
 func (v *TDB) Clear(xPath string) {
+	bboltDBMutex.RLock()
+	defer bboltDBMutex.RUnlock()
+
+	if v.db == nil {
+		log.TLogln("Cannot clear entries in closed BBolt DB:", xPath)
+		return
+	}
+
 	spath := strings.Split(xPath, "/")
 	if len(spath) == 0 {
 		return

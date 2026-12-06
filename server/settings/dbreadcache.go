@@ -7,6 +7,7 @@ import (
 )
 
 type DBReadCache struct {
+	lifecycleMutex sync.RWMutex
 	db             TorrServerDB
 	listCache      map[string][]string
 	listCacheMutex sync.RWMutex
@@ -24,6 +25,13 @@ func NewDBReadCache(db TorrServerDB) TorrServerDB {
 }
 
 func (v *DBReadCache) CloseDB() {
+	v.lifecycleMutex.Lock()
+	defer v.lifecycleMutex.Unlock()
+
+	if v.db == nil {
+		return
+	}
+
 	v.db.CloseDB()
 	v.db = nil
 	v.listCache = nil
@@ -31,9 +39,13 @@ func (v *DBReadCache) CloseDB() {
 }
 
 func (v *DBReadCache) Get(xPath, name string) []byte {
-	if v.dataCache == nil {
-		return nil // или panic, или возвращаем ошибку
+	v.lifecycleMutex.RLock()
+	defer v.lifecycleMutex.RUnlock()
+
+	if v.dataCache == nil || v.db == nil {
+		return nil
 	}
+
 	cacheKey := v.makeDataCacheKey(xPath, name)
 
 	v.dataCacheMutex.RLock()
@@ -43,14 +55,10 @@ func (v *DBReadCache) Get(xPath, name string) []byte {
 	}
 	v.dataCacheMutex.RUnlock()
 
-	// Если база данных закрыта, не пытаемся к ней обращаться
-	if v.db == nil {
-		return nil
-	}
 	data := v.db.Get(xPath, name)
 
 	v.dataCacheMutex.Lock()
-	if v.dataCache != nil { // Двойная проверка
+	if v.dataCache != nil {
 		v.dataCache[cacheKey] = data
 	}
 	v.dataCacheMutex.Unlock()
@@ -59,13 +67,16 @@ func (v *DBReadCache) Get(xPath, name string) []byte {
 }
 
 func (v *DBReadCache) Set(xPath, name string, value []byte) {
+	v.lifecycleMutex.RLock()
+	defer v.lifecycleMutex.RUnlock()
+
 	if ReadOnly {
 		if IsDebug() {
 			log.TLogln("DBReadCache.Set: Read-only DB mode!", name)
 		}
 		return
 	}
-	// Проверяем, не закрыта ли база
+
 	if v.dataCache == nil || v.db == nil {
 		log.TLogln("DBReadCache.Set: no dataCache or DB is closed, cannot set", name)
 		return
@@ -74,7 +85,7 @@ func (v *DBReadCache) Set(xPath, name string, value []byte) {
 	cacheKey := v.makeDataCacheKey(xPath, name)
 
 	v.dataCacheMutex.Lock()
-	if v.dataCache != nil { // Двойная проверка
+	if v.dataCache != nil {
 		v.dataCache[cacheKey] = value
 	}
 	v.dataCacheMutex.Unlock()
@@ -89,7 +100,10 @@ func (v *DBReadCache) Set(xPath, name string, value []byte) {
 }
 
 func (v *DBReadCache) List(xPath string) []string {
-	if v.listCache == nil {
+	v.lifecycleMutex.RLock()
+	defer v.lifecycleMutex.RUnlock()
+
+	if v.listCache == nil || v.db == nil {
 		return nil
 	}
 
@@ -100,15 +114,10 @@ func (v *DBReadCache) List(xPath string) []string {
 	}
 	v.listCacheMutex.RUnlock()
 
-	// Проверяем, не закрыта ли база
-	if v.db == nil {
-		return nil
-	}
-
 	names := v.db.List(xPath)
 
 	v.listCacheMutex.Lock()
-	if v.listCache != nil { // Двойная проверка
+	if v.listCache != nil {
 		v.listCache[xPath] = names
 	}
 	v.listCacheMutex.Unlock()
@@ -117,13 +126,16 @@ func (v *DBReadCache) List(xPath string) []string {
 }
 
 func (v *DBReadCache) Rem(xPath, name string) {
+	v.lifecycleMutex.RLock()
+	defer v.lifecycleMutex.RUnlock()
+
 	if ReadOnly {
 		if IsDebug() {
 			log.TLogln("DBReadCache.Rem: Read-only DB mode!", name)
 		}
 		return
 	}
-	// Проверяем, не закрыта ли база
+
 	if v.dataCache == nil || v.db == nil {
 		log.TLogln("DBReadCache.Rem: no dataCache or DB is closed, cannot remove", name)
 		return
@@ -147,6 +159,9 @@ func (v *DBReadCache) Rem(xPath, name string) {
 }
 
 func (v *DBReadCache) Clear(xPath string) {
+	v.lifecycleMutex.RLock()
+	defer v.lifecycleMutex.RUnlock()
+
 	if ReadOnly {
 		if IsDebug() {
 			log.TLogln("DBReadCache.Clear: Read-only DB mode!", xPath)
@@ -154,10 +169,13 @@ func (v *DBReadCache) Clear(xPath string) {
 		return
 	}
 
-	// Clear from underlying DB first
-	if v.db != nil {
-		v.db.Clear(xPath)
+	if v.db == nil {
+		log.TLogln("DBReadCache.Clear: DB is closed, cannot clear", xPath)
+		return
 	}
+
+	// Clear from underlying DB first
+	v.db.Clear(xPath)
 
 	// Clear cache
 	v.listCacheMutex.Lock()
