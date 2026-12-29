@@ -62,3 +62,19 @@ func (p pieceLayout) donate(method string, h pieceLayout, lo, hi int64, read fun
 	}
 	return nil
 }
+
+// Check once per immutable metadata pair, before the first Exact donation.
+// A leading/trailing piece shared with a neighbouring file is never Exact.
+func (p pieceLayout) exactMatch(h pieceLayout) bool {
+	if !p.valid() || !h.valid() || p.step != h.step || p.end-p.start != h.end-h.start ||
+		p.start%p.step != 0 || h.start%h.step != 0 {
+		return false
+	}
+	if p.end%p.step != 0 && (p.end != p.total || h.end != h.total) {
+		return false
+	}
+	block := func(q pieceLayout) []byte {
+		return q.hashes[q.start/q.step*sha1.Size : ((q.end-1)/q.step+1)*sha1.Size]
+	}
+	return bytes.Equal(block(p), block(h))
+}

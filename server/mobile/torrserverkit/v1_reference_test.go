@@ -29,3 +29,28 @@ func TestReferenceGate(t *testing.T) {
 		}
 	}
 }
+
+func TestExactCoversAllPieces(t *testing.T) {
+	p := pieceLayout{0, 8, 8, 4, make([]byte, 40)}
+	h := pieceLayout{4, 12, 12, 4, make([]byte, 60)}
+	if !p.exactMatch(h) {
+		t.Fatal("whole aligned file rejected")
+	}
+	h.hashes[59] = 1
+	if p.exactMatch(h) {
+		t.Fatal("late difference accepted")
+	}
+	h.hashes[59] = 0
+	p.end, h.end = 7, 11
+	if p.exactMatch(h) {
+		t.Fatal("neighbour accepted")
+	}
+	p.total, h.total = 7, 11
+	if !p.exactMatch(h) {
+		t.Fatal("short final piece rejected")
+	}
+	p.start, h.start = 1, 5
+	if p.exactMatch(h) {
+		t.Fatal("shared first piece accepted")
+	}
+}
