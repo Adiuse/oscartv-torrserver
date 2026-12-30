@@ -2,6 +2,7 @@
 package torrserverkit
 
 import (
+    "bytes"
     "context"
     "encoding/json"
     "encoding/base64"
@@ -184,7 +185,8 @@ func (r *playbackRuntime) inspectTorrent(configJSON string) (string, error) {
     // Bind both identities for hybrids. Retain the exact bencoded info bytes,
     // never the outer envelope (trackers, web seeds, private tokens).
     if ctx.Err() != nil { return "", ctx.Err() }
-    raw := t.Metainfo().InfoBytes
+    snapshot := t.Metainfo()
+    raw := snapshot.InfoBytes
     v1, v2 := sha1.Sum(raw), sha256.Sum256(raw)
     if len(raw) == 0 ||
         (config.InfoHashV1 != "" && len(info.Pieces) == 0) ||
@@ -195,10 +197,28 @@ func (r *playbackRuntime) inspectTorrent(configJSON string) (string, error) {
     }
     var encoded string
     if config.IncludeMetainfo && len(raw) <= (8<<20)-8 {
-        envelope := make([]byte, 0, len(raw)+8)
-        envelope = append(envelope, "d4:info"...)
-        envelope = append(envelope, raw...)
-        encoded = base64.StdEncoding.EncodeToString(append(envelope, 'e'))
+        // BEP 52 authenticates file roots in info, but multi-piece files also
+        // need the outer piece layers. GotInfo alone does not guarantee them.
+        // Leave local playback available when the archive cannot be completed.
+        clean := metainfo.MetaInfo{InfoBytes: raw}
+        complete := true
+        if info.MetaVersion == 2 {
+            budget := (8 << 20) - len(raw)
+            for key, layer := range snapshot.PieceLayers {
+                budget -= len(key) + len(layer)
+                if budget < 0 { break }
+            }
+            complete = budget >= 0 && metainfo.ValidatePieceLayers(
+                snapshot.PieceLayers, &info.FileTree, info.PieceLength,
+            ) == nil
+            if complete { clean.PieceLayers = snapshot.PieceLayers }
+        }
+        if complete {
+            var envelope bytes.Buffer
+            if err := clean.Write(&envelope); err == nil && envelope.Len() <= 8<<20 {
+                encoded = base64.StdEncoding.EncodeToString(envelope.Bytes())
+            }
+        }
     }
 
     torrentFiles := t.Files()
