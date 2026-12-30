@@ -56,6 +56,7 @@ type targetConfig struct {
 }
 
 type runtimePlaybackSession struct {
+	audioParent string
 	mu             sync.RWMutex
 	demandUpdateMu sync.Mutex
 
@@ -224,6 +225,7 @@ func (r *playbackRuntime) openPlayback(
 	audioProbe := probe.Parent != ""
 	if audioProbe {
 		if len(r.sessions) != 1 || r.sessions[probe.Parent] == nil ||
+			r.sessions[probe.Parent].audioParent != "" || r.sessions[probe.Parent].config.SourceID != config.SourceID ||
 			len(config.Candidates) != 1 || config.Candidates[0].Target.FileIndex == nil ||
 			!strings.HasPrefix(config.GroupID, "audio-probe:") {
 			return "", errors.New("invalid audio probe")
@@ -243,6 +245,7 @@ func (r *playbackRuntime) openPlayback(
 		return "", err
 	}
 
+	session.audioParent = probe.Parent
 	r.sessions[playbackID] = session
 
 	result := map[string]any{
@@ -1095,7 +1098,16 @@ func (r *playbackRuntime) closePlayback(
 	}
 
 	delete(r.sessions, playbackID)
-	return session.close()
+	// Parent teardown must release the temporary reader even when Android
+	// can no longer issue its matching close call.
+	var childErr error
+	for id, child := range r.sessions {
+		if child.audioParent == playbackID {
+			delete(r.sessions, id)
+			childErr = errors.Join(childErr, child.close())
+		}
+	}
+	return errors.Join(childErr, session.close())
 }
 
 func (s *runtimePlaybackSession) close() error {
