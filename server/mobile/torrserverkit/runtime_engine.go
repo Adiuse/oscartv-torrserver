@@ -215,7 +215,20 @@ func (r *playbackRuntime) openPlayback(
 	if r.closed {
 		return "", errors.New("torrent playback runtime is closed")
 	}
-	if len(r.sessions) != 0 {
+	// An audio preflight may coexist only with its named live playback.
+	// It has a separate client, store and local endpoint, never shared bytes.
+	var probe struct { Parent string `json:"audioProbeFor"` }
+	if err := json.Unmarshal([]byte(configJSON), &probe); err != nil {
+		return "", err
+	}
+	audioProbe := probe.Parent != ""
+	if audioProbe {
+		if len(r.sessions) != 1 || r.sessions[probe.Parent] == nil ||
+			len(config.Candidates) != 1 || config.Candidates[0].Target.FileIndex == nil ||
+			!strings.HasPrefix(config.GroupID, "audio-probe:") {
+			return "", errors.New("invalid audio probe")
+		}
+	} else if len(r.sessions) != 0 {
 		return "", errors.New("another torrent playback is still active")
 	}
 
@@ -224,6 +237,7 @@ func (r *playbackRuntime) openPlayback(
 		playbackID,
 		config,
 		sessionRoot,
+		audioProbe,
 	)
 	if err != nil {
 		return "", err
@@ -250,10 +264,23 @@ func (r *playbackRuntime) openPlayback(
 	return string(buf), nil
 }
 
+func playbackClientConfig(probe []bool) *torrent.ClientConfig {
+	cfg := torrent.NewDefaultClientConfig()
+	if len(probe) > 0 && probe[0] {
+		cfg.ListenPort = 0
+		cfg.NoUpload = true
+		cfg.NoDefaultPortForwarding = true
+		cfg.DisableWebseeds = true
+		cfg.EstablishedConnsPerTorrent = 8
+	}
+	return cfg
+}
+
 func newRuntimePlaybackSession(
 	id string,
 	config playbackConfig,
 	root string,
+	probe ...bool,
 ) (*runtimePlaybackSession, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
@@ -284,7 +311,7 @@ func newRuntimePlaybackSession(
 	store.onEvict = session.onStoreEviction
 	store.onAttributionEvict = session.onAttributionEviction
 
-	clientConfig := torrent.NewDefaultClientConfig()
+	clientConfig := playbackClientConfig(probe)
 	clientConfig.DefaultStorage = storage
 	clientConfig.DataDir = filepath.Join(root, "anacrolix")
 	client, err := torrent.NewClient(clientConfig)
