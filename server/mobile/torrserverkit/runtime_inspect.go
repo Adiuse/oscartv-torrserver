@@ -64,7 +64,8 @@ func validInspectionHash(value string, digits int) bool {
 
 func validateInspectionConfig(config inspectionConfig) error {
     if strings.TrimSpace(config.RequestID) == "" || len(config.RequestID) > 128 ||
-        strings.TrimSpace(config.CandidateID) == "" ||
+        strings.TrimSpace(config.CandidateID) == "" || len(config.CandidateID) > 128 ||
+        config.TimeoutMs < 0 || config.TimeoutMs > maximumInspectionDuration.Milliseconds() ||
         (config.InfoHashV1 == "" && config.InfoHashV2 == "") ||
         !validInspectionHash(config.InfoHashV1, 40) ||
         !validInspectionHash(config.InfoHashV2, 64) {
@@ -109,6 +110,11 @@ func (r *playbackRuntime) inspectTorrent(configJSON string) (string, error) {
     r.inspectionMu.Lock()
     if r.inspections == nil {
         r.inspections = make(map[string]context.CancelFunc)
+    }
+    if len(r.inspections) >= 2 {
+        r.inspectionMu.Unlock()
+        r.mu.RUnlock()
+        return "", errors.New("inspection_capacity_reached")
     }
     if _, exists := r.inspections[config.RequestID]; exists {
         r.inspectionMu.Unlock()
@@ -177,9 +183,12 @@ func (r *playbackRuntime) inspectTorrent(configJSON string) (string, error) {
 
     // Bind both identities for hybrids. Retain the exact bencoded info bytes,
     // never the outer envelope (trackers, web seeds, private tokens).
+    if ctx.Err() != nil { return "", ctx.Err() }
     raw := t.Metainfo().InfoBytes
     v1, v2 := sha1.Sum(raw), sha256.Sum256(raw)
     if len(raw) == 0 ||
+        (config.InfoHashV1 != "" && len(info.Pieces) == 0) ||
+        (config.InfoHashV2 != "" && info.MetaVersion != 2) ||
         (config.InfoHashV1 != "" && !strings.EqualFold(config.InfoHashV1, hex.EncodeToString(v1[:]))) ||
         (config.InfoHashV2 != "" && !strings.EqualFold(config.InfoHashV2, hex.EncodeToString(v2[:]))) {
         return "", errors.New("inspection_identity_mismatch")
@@ -198,6 +207,7 @@ func (r *playbackRuntime) inspectTorrent(configJSON string) (string, error) {
     }
     files := make([]inspectionFile, 0, len(torrentFiles))
     for index, file := range torrentFiles {
+        if ctx.Err() != nil { return "", ctx.Err() }
         relativePath := file.DisplayPath()
         if relativePath == "" || file.Length() < 0 ||
             strings.HasPrefix(relativePath, "/") ||
@@ -224,6 +234,7 @@ func (r *playbackRuntime) inspectTorrent(configJSON string) (string, error) {
     if err != nil {
         return "", errors.New("inspection_invalid_metainfo")
     }
+    if ctx.Err() != nil { return "", ctx.Err() }
     return string(payload), nil
 }
 
