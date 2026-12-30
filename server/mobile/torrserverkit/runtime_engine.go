@@ -56,8 +56,8 @@ type targetConfig struct {
 }
 
 type runtimePlaybackSession struct {
-	audioParent string
 	mu             sync.RWMutex
+	audioParent    string
 	demandUpdateMu sync.Mutex
 
 	id        string
