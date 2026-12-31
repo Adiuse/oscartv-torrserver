@@ -1,5 +1,7 @@
 package torrserverkit
 
+import "time"
+
 // The session's demandUpdateMu protects the assignment until the next
 // window. The primary always keeps the HTTP read, even if the helper dies.
 type forwardAssignment struct {
@@ -12,7 +14,7 @@ func (s *runtimePlaybackSession) assignForward(offset, urgent, total int64) forw
 	p := s.candidates[s.primaryCandidateID]
 	s.mu.RUnlock()
 	fallback := forwardAssignment{primary: p, split: total}
-	if p == nil || p.binding == nil || total <= urgent || urgent <= 0 {
+	if p == nil || p.binding == nil || urgent <= 0 {
 		return fallback
 	}
 	p.mu.Lock()
@@ -32,6 +34,8 @@ func (s *runtimePlaybackSession) assignForward(offset, urgent, total int64) forw
 		}
 	}
 	if helper == nil { return fallback }
+	fallback.helper = helper
+	if total <= urgent { return fallback }
 	p.binding.mu.RLock()
 	info, start := p.binding.info, p.binding.targetStart
 	p.binding.mu.RUnlock()
@@ -61,4 +65,31 @@ func (a forwardAssignment) window(c *runtimeCandidate, offset, current, total in
 	if c == a.primary { return offset, current, a.split }
 	if c == a.helper { return offset+a.split, 0, total-a.split }
 	return offset, 0, 0
+}
+
+// At most one speculative duplicate, only for an HTTP read still blocked
+// after two seconds. No stale callback may touch the next seek or window.
+func (s *runtimePlaybackSession) armUrgentRetry(a forwardAssignment, offset, urgent int64, epoch uint64) {
+	if s.urgentRetry != nil {
+		s.urgentRetry.Stop()
+		s.urgentRetry = nil
+	}
+	if a.helper == nil || urgent <= 0 || urgent > 512<<10 { return }
+	var timer *time.Timer
+	timer = time.AfterFunc(2*time.Second, func() {
+		s.demandUpdateMu.Lock()
+		defer s.demandUpdateMu.Unlock()
+		if timer != s.urgentRetry { return }
+		s.urgentRetry = nil
+		s.mu.RLock()
+		valid := !s.closed && s.hasDemand && epoch == s.demandEpoch &&
+			s.demandRequestCancel != nil && s.demandOffset == offset &&
+			s.candidates[s.primaryCandidateID] == a.primary
+		s.mu.RUnlock()
+		if !valid || s.store.coveredLength(s.targetAssetKey, offset, offset+urgent) >= urgent { return }
+		// The existing storage binding still verifies the complete reference
+		// piece before any byte can become visible to the HTTP reader.
+		_ = a.helper.updateDemand(offset, urgent, urgent, epoch)
+	})
+	s.urgentRetry = timer
 }

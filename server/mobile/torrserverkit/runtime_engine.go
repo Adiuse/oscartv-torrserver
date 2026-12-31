@@ -59,6 +59,7 @@ type runtimePlaybackSession struct {
 	mu             sync.RWMutex
 	audioParent    string
 	demandUpdateMu sync.Mutex
+	urgentRetry *time.Timer
 
 	id        string
 	config    playbackConfig
@@ -1427,6 +1428,7 @@ func (s *runtimePlaybackSession) setDemandLocked(
     }
 
     assignment := s.assignForward(offset, currentLength, effectiveLength)
+    s.armUrgentRetry(assignment, offset, currentLength, demandGeneration)
     var firstCandidateError error
     updatedCandidate := false
     for _, candidate := range s.candidates {
