@@ -16,16 +16,16 @@ func (s *runtimePlaybackSession) assignForward(offset, urgent, total int64) forw
 		return fallback
 	}
 	p.mu.Lock()
-	live := p.desiredActive && p.reader != nil
+	live := p.desiredActive && p.file != nil
 	p.mu.Unlock()
 	if !live {
-		return fallback
+		return forwardAssignment{}
 	}
 	var helper *runtimeCandidate
 	for _, c := range s.candidates {
 		if c == p { continue }
 		c.mu.Lock()
-		ready := c.desiredActive && c.reader != nil && c.readyErr == nil
+		ready := c.desiredActive && c.file != nil && c.readyErr == nil
 		c.mu.Unlock()
 		if ready && (helper == nil || c.config.CandidateID < helper.config.CandidateID) {
 			helper = c

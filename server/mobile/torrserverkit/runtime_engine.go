@@ -1444,7 +1444,7 @@ func (s *runtimePlaybackSession) setDemandLocked(
             span,
             demandGeneration,
         ); err != nil {
-            if candidate == assignment.primary { return err }
+            if candidate == assignment.primary && assignment.helper != nil { return err }
             if firstCandidateError == nil {
                 firstCandidateError = err
             }
