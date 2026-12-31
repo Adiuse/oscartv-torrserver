@@ -60,6 +60,10 @@ type runtimePlaybackSession struct {
 	audioParent    string
 	demandUpdateMu sync.Mutex
 	urgentRetry *time.Timer
+	assignedEpoch uint64
+	retryEpoch uint64
+	retryOffset int64
+	retryIssued bool
 
 	id        string
 	config    playbackConfig
@@ -860,7 +864,11 @@ func (s *runtimePlaybackSession) activateCandidate(
 	if candidate == nil {
 		return errors.New("torrent candidate not found")
 	}
-	return candidate.activate(s)
+	if err := candidate.activate(s); err != nil {
+		return err
+	}
+	s.rebalanceIfActive(candidate)
+	return nil
 }
 
 func (r *playbackRuntime) suspendCandidate(
@@ -879,7 +887,9 @@ func (r *playbackRuntime) suspendCandidate(
 	if candidate == nil {
 		return errors.New("torrent candidate not found")
 	}
-	return candidate.suspend()
+	err = candidate.suspend()
+	session.rebalanceOutstanding()
+	return err
 }
 
 func (r *playbackRuntime) promoteCandidate(
@@ -1124,6 +1134,10 @@ func (s *runtimePlaybackSession) close() error {
 		return nil
 	}
 	s.closed = true
+	if s.urgentRetry != nil {
+		s.urgentRetry.Stop()
+		s.urgentRetry = nil
+	}
 	cancelDemandRequest := s.demandRequestCancel
 	s.demandRequestCancel = nil
 	s.mu.Unlock()
@@ -1427,6 +1441,7 @@ func (s *runtimePlaybackSession) setDemandLocked(
         return err
     }
 
+    s.assignedEpoch = demandGeneration
     assignment := s.assignForward(offset, currentLength, effectiveLength)
     s.armUrgentRetry(assignment, offset, currentLength, demandGeneration)
     var firstCandidateError error

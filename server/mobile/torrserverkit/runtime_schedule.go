@@ -20,9 +20,7 @@ func (s *runtimePlaybackSession) assignForward(offset, urgent, total int64) forw
 	p.mu.Lock()
 	live := p.desiredActive && p.file != nil
 	p.mu.Unlock()
-	if !live {
-		return forwardAssignment{}
-	}
+
 	var helper *runtimeCandidate
 	for _, c := range s.candidates {
 		if c == p { continue }
@@ -32,6 +30,10 @@ func (s *runtimePlaybackSession) assignForward(offset, urgent, total int64) forw
 		if ready && (helper == nil || c.config.CandidateID < helper.config.CandidateID) {
 			helper = c
 		}
+	}
+	if !live && helper != nil {
+		// During promotion exactly one surviving reader owns the request.
+		return forwardAssignment{primary: helper, split: total}
 	}
 	if helper == nil { return fallback }
 	fallback.helper = helper
@@ -75,6 +77,7 @@ func (s *runtimePlaybackSession) armUrgentRetry(a forwardAssignment, offset, urg
 		s.urgentRetry = nil
 	}
 	if a.helper == nil || urgent <= 0 || urgent > 512<<10 { return }
+	if s.retryIssued && s.retryEpoch == epoch && s.retryOffset == offset { return }
 	var timer *time.Timer
 	timer = time.AfterFunc(2*time.Second, func() {
 		s.demandUpdateMu.Lock()
@@ -89,7 +92,30 @@ func (s *runtimePlaybackSession) armUrgentRetry(a forwardAssignment, offset, urg
 		if !valid || s.store.coveredLength(s.targetAssetKey, offset, offset+urgent) >= urgent { return }
 		// The existing storage binding still verifies the complete reference
 		// piece before any byte can become visible to the HTTP reader.
+		s.retryIssued, s.retryEpoch, s.retryOffset = true, epoch, offset
 		_ = a.helper.updateDemand(offset, urgent, urgent, epoch)
 	})
 	s.urgentRetry = timer
+}
+
+// Call only with demandUpdateMu held, outside candidate lifecycle locks.
+// A helper can become ready after the last HTTP request has already blocked.
+func (s *runtimePlaybackSession) rebalanceIfActive(c *runtimeCandidate) {
+	c.mu.Lock()
+	active := c.desiredActive && c.file != nil && c.readyErr == nil
+	c.mu.Unlock()
+	if active { s.rebalanceOutstanding() }
+}
+
+func (s *runtimePlaybackSession) rebalanceOutstanding() {
+	s.mu.RLock()
+	current := !s.closed && s.hasDemand && s.demandEpoch == s.assignedEpoch &&
+		s.demandRequestCancel != nil && s.requestedDemandLength > 0
+	offset, length := s.requestedDemandOffset, s.requestedDemandLength
+	s.mu.RUnlock()
+	if current {
+		// Keep the existing HTTP generation. A supplemental failure must
+		// not invalidate the primary's HTTP reader.
+		_ = s.setDemandLocked(offset, length, false)
+	}
 }
