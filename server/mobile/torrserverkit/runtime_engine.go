@@ -598,6 +598,10 @@ func (c *runtimeCandidate) startReaderIfRequested(
 	session.mu.RLock()
 	demandOffset := session.demandOffset
 	demandLength := session.demandLength
+	// An admitted helper waits for a reservation, never cloning the full reader.
+	if c.config.CandidateID != session.primaryCandidateID {
+		demandLength = 0
+	}
 	currentDemandLength := minInt64(session.requestedDemandLength, demandLength)
 	demandGeneration := session.demandEpoch
 	session.mu.RUnlock()
@@ -1422,6 +1426,7 @@ func (s *runtimePlaybackSession) setDemandLocked(
         return err
     }
 
+    assignment := s.assignForward(offset, currentLength, effectiveLength)
     var firstCandidateError error
     updatedCandidate := false
     for _, candidate := range s.candidates {
@@ -1432,12 +1437,14 @@ func (s *runtimePlaybackSession) setDemandLocked(
         if !active {
             continue
         }
+        from, urgent, span := assignment.window(candidate, offset, currentLength, effectiveLength)
         if err := candidate.updateDemand(
-            offset,
-            currentLength,
-            effectiveLength,
+            from,
+            urgent,
+            span,
             demandGeneration,
         ); err != nil {
+            if candidate == assignment.primary { return err }
             if firstCandidateError == nil {
                 firstCandidateError = err
             }
